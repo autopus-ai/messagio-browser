@@ -1,0 +1,62 @@
+{
+  "name": "@messagio/sdk-browser",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Browser event, identity, web push and on-site message SDK for the Messagio CRM ingest (publishable keys only)",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "import": "./dist/core.js"
+    },
+    "./push": {
+      "types": "./dist/push/index.d.ts",
+      "import": "./dist/push.js"
+    },
+    "./onsite": {
+      "types": "./dist/onsite/index.d.ts",
+      "import": "./dist/onsite.js"
+    },
+    "./msgmcp-push.js": "./dist/msgmcp-push.js",
+    "./msgmcp-onsite.js": "./dist/msgmcp-onsite.js",
+    "./msgmcp-sw.js": "./dist/msgmcp-sw.js",
+    "./msgmcp-sw-import.js": "./dist/msgmcp-sw-import.js"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "node build.mjs && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check": "npm run build",
+    "prepublishOnly": "npm run build"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  },
+  "license": "Apache-2.0",
+  "author": "주식회사 메시지오 (Messagio Inc.) <support@messag.io>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/autopus-ai/messagio-browser.git"
+  },
+  "homepage": "https://messag.io",
+  "bugs": {
+    "url": "https://github.com/autopus-ai/messagio-browser/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}
