@@ -68,6 +68,7 @@ export class MsgmcpPush {
   private attempt = 0;
 
   constructor(private readonly sdk: Msgmcp, private readonly options: PushOptions) {
+    if (sdk.previewOnly) throw new Error("msgmcp: push unavailable in preview");
     if (!/^pap_[0-9a-f]{32}$/.test(options.appId)) throw new Error("msgmcp: a push app id (pap_...) is required");
     this.key = vapidKey(options.vapidPublicKey);
     this.fetcher = options.fetch ?? ((...args) => fetch(...args));
@@ -85,6 +86,7 @@ export class MsgmcpPush {
       store: this.store, url: this.url("push/receipts"), fetcher: this.fetcher, now: this.now, random: this.random, error: this.error,
     });
     this.unlisten = sdk.listen((event) => {
+      if (event === "consent" || event === "destroy") return;
       if (event === "hide") return this.receipts.beaconAll();
       if (event === "tick") void this.receipts.flush();
       void this.sync();

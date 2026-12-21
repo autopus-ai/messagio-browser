@@ -1,3 +1,4 @@
+import { onNavigation } from "../navigation";
 import type { Msgmcp } from "../client";
 import { show, type Shown } from "./dom";
 import { mountForm } from "./form";
@@ -27,7 +28,7 @@ export class MsgmcpOnsite {
   private readonly frequencies: Frequencies;
   private readonly error: (code: string, detail?: unknown) => void;
   private readonly unlisten: () => void;
-  private readonly original: { push: History["pushState"]; replace: History["replaceState"] };
+  private readonly stopNavigation: () => void;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private generation = 0;
   private destroyed = false;
@@ -37,6 +38,7 @@ export class MsgmcpOnsite {
     private readonly sdk: Msgmcp,
     options: OnsiteOptions = {},
   ) {
+    if (sdk.previewOnly) throw new Error("msgmcp: on-site messages unavailable in preview");
     this.fetcher = options.fetch ?? ((...args) => fetch(...args));
     const now = options.now ?? Date.now;
     this.error = options.onError ?? (() => {});
@@ -46,22 +48,10 @@ export class MsgmcpOnsite {
       now,
     );
     this.unlisten = sdk.listen((event) => {
-      // Consent granted after init emits nothing of its own, so the first batch tick after it
-      // starts the first read.
+      // A grant after init starts the first read on the next batch tick.
       if (event === "identify" || event === "reset" || (event === "tick" && !this.started)) void this.refresh();
     });
-    // SPA navigation: wrap the history methods so a route change re-evaluates the page rules.
-    this.original = { push: history.pushState, replace: history.replaceState };
-    const self = this;
-    history.pushState = function (...args: Parameters<History["pushState"]>) {
-      self.original.push.apply(this, args);
-      self.evaluate();
-    };
-    history.replaceState = function (...args: Parameters<History["replaceState"]>) {
-      self.original.replace.apply(this, args);
-      self.evaluate();
-    };
-    addEventListener("popstate", this.onNavigate);
+    this.stopNavigation = onNavigation(() => this.evaluate());
     void this.refresh();
   }
 
@@ -108,12 +98,8 @@ export class MsgmcpOnsite {
     this.current?.shown.close();
     this.current = null;
     this.unlisten();
-    history.pushState = this.original.push;
-    history.replaceState = this.original.replace;
-    removeEventListener("popstate", this.onNavigate);
+    this.stopNavigation();
   }
-
-  private onNavigate = () => this.evaluate();
 
   // evaluate arms the trigger of every message eligible on the current page and disarms the rest.
   private evaluate() {
