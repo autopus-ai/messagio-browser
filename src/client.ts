@@ -5,7 +5,7 @@ import { inspectIdentityToken } from "./token";
 import { beacon, post } from "./transport";
 import { byteLength, piiHint, validateItem, type Item, type Json } from "./validate";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 const ANON = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MAX_ITEMS = 100;
 const MAX_BYTES = 65536;
@@ -13,8 +13,8 @@ const MAX_BYTES = 65536;
 export type Consent = "pending" | "granted" | "denied";
 export type ErrorHandler = (code: string, detail?: unknown) => void;
 // SdkEvent is what add-ons such as the push module (a separate entry, @messagio/sdk-browser/push)
-// follow: the batch timer tick, the page being hidden, and identity changes.
-export type SdkEvent = "tick" | "hide" | "identify" | "reset";
+// follow: the batch timer tick, the page being hidden, and identity, consent and teardown changes.
+export type SdkEvent = "tick" | "hide" | "identify" | "reset" | "consent" | "destroy";
 export interface MsgmcpOptions {
   key: string;
   endpoint?: string;
@@ -26,6 +26,8 @@ export interface MsgmcpOptions {
   debug?: boolean;
   fetch?: typeof fetch;
   storage?: Storage | null;
+  // A local simulator cannot inherit consent or send even an identify item.
+  previewOnly?: boolean;
   now?: () => number;
   random?: () => number;
   uuid?: () => string;
@@ -54,6 +56,7 @@ export class Msgmcp {
   anonymousId: string;
   readonly key: string;
   readonly endpoint: string;
+  readonly previewOnly: boolean;
   private readonly listeners = new Set<(event: SdkEvent) => void>();
   private token: string | null;
   private readonly kv: KeyValue;
@@ -69,6 +72,7 @@ export class Msgmcp {
   private readonly timer: ReturnType<typeof setInterval>;
   private readonly warned = new Set<string>();
   private readonly debug: boolean;
+  private generation = 0;
   private inFlight = false;
   private attempt = 0;
   private retryAt = 0;
@@ -85,7 +89,8 @@ export class Msgmcp {
     this.error = options.onError ?? (() => {});
     this.flushAt = options.flushAt ?? 20;
     this.debug = options.debug === true;
-    this.kv = keyValue(options.storage === undefined ? defaultStorage() : options.storage);
+    this.previewOnly = options.previewOnly === true;
+    this.kv = keyValue(this.previewOnly ? null : options.storage === undefined ? defaultStorage() : options.storage);
     const stored = this.kv.get(KEYS.anonymousId);
     this.anonymousId = stored && ANON.test(stored) ? stored : this.newAnonymousId();
     this.token = this.kv.get(KEYS.token);
@@ -146,16 +151,20 @@ export class Msgmcp {
     this.consent = analytics ? "granted" : "denied";
     this.kv.set(KEYS.consent, this.consent);
     if (!analytics) {
+      this.generation++;
       this.queue.clear();
       this.queue.setPersistent(false);
+      this.emit("consent");
       return;
     }
     this.queue.setPersistent(true);
     this.enqueue({ type: "identify", consent: { analytics: "GRANTED", ...(marketing === false ? { marketing: "DENIED" } : {}) } });
+    this.emit("consent");
     void this.flush();
   }
 
   reset() {
+    this.generation++;
     this.queue.clear();
     this.token = null;
     this.kv.remove(KEYS.token);
@@ -164,6 +173,8 @@ export class Msgmcp {
   }
 
   destroy() {
+    this.generation++;
+    this.emit("destroy");
     clearInterval(this.timer);
     this.listeners.clear();
     if (typeof removeEventListener === "function") {
@@ -173,11 +184,16 @@ export class Msgmcp {
   }
 
   async flush(): Promise<void> {
-    if (this.consent !== "granted" || this.inFlight || this.now() < this.retryAt) return;
+    if (this.previewOnly || this.consent !== "granted" || this.inFlight || this.now() < this.retryAt) return;
+    // A reset or consent withdrawal invalidates the snapshot, including a
+    // late response that might otherwise remove a new identity token.
+    const generation = this.generation;
     this.inFlight = true;
     try {
       for (const batch of this.prepare()) {
+        if (generation !== this.generation) break;
         const result = await post(this.fetcher, this.url, batch.body);
+        if (generation !== this.generation) break;
         if (result.status >= 200 && result.status < 300) {
           this.attempt = 0;
           this.queue.remove(batch.items);
@@ -208,7 +224,7 @@ export class Msgmcp {
   // which on mobile is often the last moment script runs at all.
   private onHide = (event: Event) => {
     if (event.type === "pagehide" || document.visibilityState === "hidden") this.emit("hide");
-    if (this.consent !== "granted" || (event.type === "visibilitychange" && document.visibilityState !== "hidden")) return;
+    if (this.previewOnly || this.consent !== "granted" || (event.type === "visibilitychange" && document.visibilityState !== "hidden")) return;
     for (const batch of this.prepare()) {
       if (!beacon(this.url, batch.body)) break;
       this.queue.remove(batch.items);
@@ -250,7 +266,7 @@ export class Msgmcp {
   }
 
   private enqueue(partial: Item) {
-    if (this.consent === "denied") return;
+    if (this.previewOnly || this.consent === "denied") return;
     const sub = this.tokenSub();
     const item: Item = {
       ...partial,

@@ -31,6 +31,11 @@ export const onsiteTargets = [
   { ...shared, entryPoints: ["src/onsite/index.ts"], format: "esm", outfile: "dist/onsite.js" },
   { ...shared, entryPoints: ["src/onsite/iife.ts"], format: "iife", outfile: "dist/msgmcp-onsite.js" },
 ];
+export const analyticsTargets = [
+  { ...shared, entryPoints: ["src/analytics/index.ts"], format: "esm", outfile: "dist/analytics.js" },
+  { ...shared, entryPoints: ["src/analytics/index.ts"], format: "iife", globalName: "msgmcpAnalytics", outfile: "dist/msgmcp-analytics.js" },
+];
+export const inbox = { ...shared, entryPoints: ["src/inbox.ts"], format: "esm", outfile: "dist/inbox.js" };
 export const serviceWorker = { ...shared, entryPoints: ["src/sw/msgmcp-sw.ts"], format: "iife", outfile: "dist/msgmcp-sw.js" };
 
 // The line a customer adds to a service worker it already has, instead of registering ours.
@@ -40,7 +45,7 @@ importScripts("/msgmcp-sw.js");
 `;
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  await Promise.all([...targets, core, ...pushTargets, ...onsiteTargets, serviceWorker].map((options) => build(options)));
+  await Promise.all([...targets, core, inbox, ...pushTargets, ...onsiteTargets, ...analyticsTargets, serviceWorker].map((options) => build(options)));
   await mkdir(new URL("dist/", import.meta.url), { recursive: true });
   await writeFile(new URL("dist/msgmcp-sw-import.js", import.meta.url), importSnippet);
 }

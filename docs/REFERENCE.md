@@ -8,13 +8,30 @@
 
 > 상태: 이 패키지는 계약과 공유 벡터에 맞춘 로컬 테스트(vitest + jsdom)로 검증합니다.
 
+[행동 분석 모듈](analytics.md)을 선택하면 분석 동의 후 페이지 조회, 세션 시작, 등록한 버튼 클릭과 선택한 스크롤·체류 이벤트를 기록할 수 있습니다. 기본 설치에는 자동 수집이 없습니다. 기존 페이지 조회 코드와 같은 행동을 중복 전송하지 마세요.
+
+## 고객 문의 버튼 · 0.2.0
+
+고객 문의함에서 헬프센터를 활성화한 뒤 공개 주소 끝의 32자 ID만 사용하세요. 문의 버튼은 CRM 추적과 별도로 동작합니다. 브라우저에서 페이지가 준비된 뒤 한 번 호출하세요.
+
+```ts
+import { mountInbox, helpCenterUrl } from "@messagio/sdk-browser/inbox";
+
+const publicId = "0123456789abcdef0123456789abcdef"; // Replace with your public ID.
+const remove = mountInbox({ publicId, position: "right", bottom: 0 });
+// For a custom link or server-rendered page, use helpCenterUrl(publicId).
+// Call remove() when the component unmounts.
+```
+
+문의는 새 창에서 열립니다. 사이트 주소와 고객 ID를 전송하지 않습니다. 좌측 배치는 `position: "left"`, 하단 메뉴 여백은 `bottom` 0~240px, CSP 스타일 허용은 `nonce`로 설정합니다. 스크립트 태그로 설치했다면 중복 호출하지 마세요. 고객 API 키, 세션, 운영 키는 넣지 않습니다.
+
 ## 빠른 시작 (한국어)
 
 ```html
 <script src="/vendor/msgmcp.js"></script>
 <script>
   const cdp = msgmcp.init({ key: "pk_0123456789abcdef0123456789abcdef" });
-  cdp.track("page.view", { path: location.pathname });
+  cdp.track("page.view");
 </script>
 ```
 
@@ -40,7 +57,7 @@ cdp.reset();
 ```
 
 - identity token은 반드시 고객사 서버에서 워크스페이스 identity secret(`msk_id_…`)으로 HS256 서명해
-  발급합니다(`@messagio/sdk`의 `signIdentityToken`, 추가 예정). 브라우저에 secret을 두지 마세요.
+  발급합니다(`@messagio/sdk`의 `signIdentityToken`). 브라우저에 secret을 두지 마세요.
 - 마케팅 수신 동의(GRANTED)는 비밀 키(`msk_ev_…`)를 쓰는 서버 `identify`로만 기록할 수 있습니다.
 - 공개 키의 `allowed_origins`에 사이트 Origin을 등록해야 합니다.
 
