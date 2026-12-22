@@ -1,3 +1,4 @@
+import { acknowledged } from "../transport";
 import { fitActions, renderWeb, type Rendered, type Target } from "./render";
 
 // The service worker scope, typed down to what msgmcp-sw.js uses so the package keeps the DOM
@@ -25,6 +26,7 @@ interface Config {
   api: string;
 }
 interface Meta {
+  owner: Config | null;
   rt: string | null;
   tap: Target;
   actions: Record<string, { opens: Target["kind"]; target: string | null; receipt: "opened" | null }>;
@@ -39,6 +41,7 @@ interface Receipt {
 const KEY = /^pk_[0-9a-f]{32}$/;
 const PENDING_LIMIT = 500;
 const CACHE = "msgmcp-push";
+const pending = (owner: Config) => `pending-${owner.key}-${encodeURIComponent(owner.api)}`;
 export const DEEP_LINK_HASH = "#msgmcp_deep_link=";
 
 // installMsgmcpSw adds the 메시지오 push handlers. Pushes that are not ours are left to the
@@ -88,6 +91,7 @@ export function installMsgmcpSw(sw: SwScope) {
           headers: { "Content-Type": "text/plain;charset=UTF-8" }, credentials: "omit",
         });
         status = response.status;
+        if (response.ok && !acknowledged(await response.json(), chunk.length)) return receipts.slice(start);
       } catch {
         status = 0;
       }
@@ -95,13 +99,14 @@ export function installMsgmcpSw(sw: SwScope) {
     }
     return [];
   };
-  const send = (receipts: Receipt[]) => serial(async () => {
-    const all = [...(await read<Receipt[]>("pending", [])), ...receipts].slice(-PENDING_LIMIT);
-    const target = await config();
-    await write("pending", target ? await post(target, all) : all);
+  // Never associate a legacy, unscoped receipt with whichever page configured us last.
+  const receipt = (owner: Config | null, rt: string | null, event: ReceiptEvent) => serial(async () => {
+    if (!rt || !owner || !KEY.test(owner.key) || typeof owner.api !== "string") return;
+    const name = pending(owner);
+    const all = await read<Receipt[]>(name, []);
+    all.push({ receipt_token: rt, event, timestamp: new Date().toISOString() });
+    await write(name, await post(owner, all.slice(-PENDING_LIMIT)));
   });
-  const receipt = (rt: string | null, event: ReceiptEvent) =>
-    rt ? send([{ receipt_token: rt, event, timestamp: new Date().toISOString() }]) : Promise.resolve();
 
   const windows = () => sw.clients.matchAll({ type: "window", includeUncontrolled: true });
   const open = async (target: Target) => {
@@ -131,7 +136,10 @@ export function installMsgmcpSw(sw: SwScope) {
     }
     const view = renderWeb(payload);
     if (!view) return;
-    event.waitUntil(show(sw, view).then(() => receipt(view.receipt_token, "delivered")));
+    event.waitUntil(serial(config).then(async (owner) => {
+      await show(sw, view, owner);
+      await receipt(owner, view.receipt_token, "delivered");
+    }));
   });
 
   sw.addEventListener("notificationclick", (event) => {
@@ -142,13 +150,13 @@ export function installMsgmcpSw(sw: SwScope) {
     if (!action) return;
     event.waitUntil(Promise.all([
       open({ kind: action.opens, target: action.target }),
-      action.receipt ? receipt(meta.rt, "opened") : Promise.resolve(),
+      action.receipt ? receipt(meta.owner, meta.rt, "opened") : Promise.resolve(),
     ]));
   });
 
   sw.addEventListener("notificationclose", (event) => {
     const meta: Meta | undefined = event.notification?.data?.msgmcp;
-    if (meta) event.waitUntil(receipt(meta.rt, "dismissed"));
+    if (meta) event.waitUntil(receipt(meta.owner, meta.rt, "dismissed"));
   });
 
   // The page SDK sends the key and API base (an importing worker has no query string) and
@@ -160,10 +168,13 @@ export function installMsgmcpSw(sw: SwScope) {
     }
     if (data?.msgmcp === "drain" && event.source) {
       event.waitUntil?.(serial(async () => {
-        const pending = await read<Receipt[]>("pending", []);
-        if (!pending.length) return;
-        event.source.postMessage({ msgmcp: "receipts", receipts: pending });
-        await write("pending", []);
+        const owner = await config();
+        if (!owner || owner.key !== data.key || owner.api !== data.api) return;
+        const name = pending(owner);
+        const receipts = await read<Receipt[]>(name, []);
+        if (!receipts.length) return;
+        event.source.postMessage({ msgmcp: "receipts", ...owner, receipts });
+        await write(name, []);
       }));
     }
   });
@@ -180,9 +191,10 @@ function maxActions(): number {
   return typeof limit === "number" ? limit : 3;
 }
 
-function show(sw: SwScope, view: Rendered) {
+function show(sw: SwScope, view: Rendered, owner: Config | null) {
   const actions = fitActions(view.actions, maxActions());
   const meta: Meta = {
+    owner,
     rt: view.receipt_token,
     tap: view.tap,
     actions: Object.fromEntries(view.actions.map(({ id, opens, target, receipt }) => [id, { opens, target, receipt }])),

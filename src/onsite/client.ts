@@ -48,6 +48,8 @@ export class MsgmcpOnsite {
       now,
     );
     this.unlisten = sdk.listen((event) => {
+      if (event === "destroy") return this.destroy();
+      if (event === "reset" || (event === "consent" && sdk.consent !== "granted")) this.clear();
       // A grant after init starts the first read on the next batch tick.
       if (event === "identify" || event === "reset" || (event === "tick" && !this.started)) void this.refresh();
     });
@@ -60,10 +62,10 @@ export class MsgmcpOnsite {
   async refresh(): Promise<void> {
     if (this.destroyed) return;
     clearTimeout(this.refreshTimer);
-    if (this.sdk.consent !== "granted") return;
-    this.started = true;
     const generation = ++this.generation;
     const identity = this.sdk.identity();
+    if (generation !== this.generation || this.sdk.consent !== "granted") return;
+    this.started = true;
     const body = JSON.stringify({ anonymous_id: this.sdk.anonymousId, ...(identity ? { identity_token: identity.token } : {}) });
     let refreshAfter = 300;
     try {
@@ -92,13 +94,20 @@ export class MsgmcpOnsite {
 
   destroy() {
     this.destroyed = true;
+    this.clear();
+    this.unlisten();
+    this.stopNavigation();
+  }
+
+  private clear() {
+    this.generation++;
+    this.started = false;
+    this.messages = [];
     clearTimeout(this.refreshTimer);
     this.disarmAll();
     this.queue.length = 0;
     this.current?.shown.close();
     this.current = null;
-    this.unlisten();
-    this.stopNavigation();
   }
 
   // evaluate arms the trigger of every message eligible on the current page and disarms the rest.

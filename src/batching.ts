@@ -68,5 +68,5 @@ export function isRetryable(status: number, code: string | null) {
 // backoffDelay grows 1 s -> 60 s with equal jitter; Retry-After raises the floor.
 export function backoffDelay(attempt: number, random: number, retryAfterMs = 0) {
   const ceiling = Math.min(60000, 1000 * 2 ** attempt);
-  return Math.min(60000, Math.max(retryAfterMs, ceiling / 2 + (random * ceiling) / 2));
+  return Math.max(retryAfterMs, ceiling / 2 + (random * ceiling) / 2);
 }
