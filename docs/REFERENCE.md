@@ -10,7 +10,15 @@
 
 [행동 분석 모듈](analytics.md)을 선택하면 분석 동의 후 페이지 조회, 세션 시작, 등록한 버튼 클릭과 선택한 스크롤·체류 이벤트를 기록할 수 있습니다. 기본 설치에는 자동 수집이 없습니다. 기존 페이지 조회 코드와 같은 행동을 중복 전송하지 마세요.
 
-## 고객 문의 버튼 · 0.2.0
+## 0.2.1로 업데이트할 때
+
+기존 버전은 같은 사이트의 여러 공개 키가 한 저장소를 공유했습니다. 0.2.1부터 서버 주소와
+공개 키가 같을 때만 동의, 익명 ID, 토큰, 전송 대기 이벤트를 공유합니다. 이전 버전의 공용
+저장값은 소유자를 확인할 수 없어 자동으로 가져오지 않습니다. 사이트가 보관한 사용자의 실제
+선택을 확인한 후 `setConsent`를 다시 호출하고, 로그인 상태라면 서버에서 새 토큰을 받으세요.
+선택이 확인되지 않으면 기본값 `pending`을 유지합니다.
+
+## 고객 문의 버튼
 
 고객 문의함에서 헬프센터를 활성화한 뒤 공개 주소 끝의 32자 ID만 사용하세요. 문의 버튼은 CRM 추적과 별도로 동작합니다. 브라우저에서 페이지가 준비된 뒤 한 번 호출하세요.
 
@@ -60,6 +68,8 @@ cdp.reset();
   발급합니다(`@messagio/sdk`의 `signIdentityToken`). 브라우저에 secret을 두지 마세요.
 - 마케팅 수신 동의(GRANTED)는 비밀 키(`msk_ev_…`)를 쓰는 서버 `identify`로만 기록할 수 있습니다.
 - 공개 키의 `allowed_origins`에 사이트 Origin을 등록해야 합니다.
+- 브라우저에는 조회·클릭 등 행동만 기록합니다. 구매·결제·환불 확정은 고객사 서버에서 검증한 뒤
+  서버 SDK로 전송하고, 재시도할 때 같은 거래의 이벤트 ID를 유지하세요.
 
 ## Quick start (English)
 
@@ -75,17 +85,21 @@ cdp.reset();                                  // on logout: new anonymous id, to
 
 The script-tag build (`dist/msgmcp.js`) exposes a single global, `window.msgmcp`, with `init`.
 
+On upgrade to 0.2.1, restore consent from your own consent manager and re-identify
+the signed-in user. Legacy unscoped data is never imported. Send verified purchases
+and refunds from the server SDK, with an idempotent event ID for each operation.
+
 ## Behaviour
 
 | Topic | Behaviour |
 |---|---|
 | Size | Web push is a separate entry point with its own size budget. |
-| Queue | In memory, mirrored to `localStorage["msgmcp:q"]` only after analytics consent; at most 500 events (oldest dropped, `onError("queue_overflow")`). |
-| Flush | Every 5 s, at 20 queued events, and with `navigator.sendBeacon` (text/plain) on `pagehide` or when the page becomes hidden. |
+| Queue | After analytics consent, events persist individually per endpoint and key in first-party storage. At most 500 events (oldest dropped, `onError("queue_overflow")`). If storage is blocked or full, unsaved events survive only in memory. |
+| Flush | Every 5 s, at 20 queued events, and with `navigator.sendBeacon` (text/plain) on `pagehide` or when hidden. A beacon leaves the original IDs queued for HTTP confirmation. |
 | Batches | At most 100 items and 64 KB per body (the sendBeacon budget), cut by the shared `split` vectors. |
-| Retry | Only 5xx, network failures and a time-bound 429 (`429 profile_cap_reached` is final); 1 s → 60 s with equal jitter, raised by `Retry-After`. Other statuses drop the batch (`onError("batch_rejected", status)`). |
+| Retry | 5xx, network failures, malformed success receipts and a time-bound 429 (`429 profile_cap_reached` is final). Backoff grows to 60 s with equal jitter. A longer `Retry-After` in seconds takes precedence. Other failure statuses drop the batch (`onError("batch_rejected", status)`). |
 | Item results | Items the server rejects inside a 200 are never retried. `event_name_unregistered`, `invalid_event_id`, `dropped_consent` and `too_old` are quiet: with `debug: true` each code is logged once with `console.debug`; any other code is `onError("item_rejected", code)`. |
-| Identity | `localStorage["msgmcp:aid"]` holds a first-party UUIDv4; no cookies. `user_id` is attached only while the token has more than 30 s left; every event always carries `anonymous_id`. A token the server refuses is forgotten and the batch is re-sent anonymously. |
+| Identity | A scoped first-party UUIDv4 rotates on reset and consent withdrawal. `user_id` is attached only while the token has more than 30 s left. A token the server refuses is forgotten and the batch is re-sent anonymously. |
 | Validation | Items the server would reject are dropped locally with the contract's code (`invalid_event_name`, `properties_invalid`, …). Keys that look like personal data (`phone`, `email`, …) log one console warning. |
 | Privacy | No IP, user agent or location is collected. Context holds the library name/version, optional app version, `navigator.language` and the time zone. |
 

@@ -1,11 +1,11 @@
 import { backoffDelay, isRetryable, isStale, QUIET_CODES, splitBatch } from "./batching";
 import { Queue } from "./queue";
-import { defaultStorage, KEYS, keyValue, type KeyValue } from "./storage";
+import { defaultStorage, KEYS, keyValue, storageScope, type KeyValue } from "./storage";
 import { inspectIdentityToken } from "./token";
 import { beacon, post } from "./transport";
 import { byteLength, piiHint, validateItem, type Item, type Json } from "./validate";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.2.1";
 const ANON = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MAX_ITEMS = 100;
 const MAX_BYTES = 65536;
@@ -76,6 +76,7 @@ export class Msgmcp {
   private inFlight = false;
   private attempt = 0;
   private retryAt = 0;
+  private destroyed = false;
 
   constructor(options: MsgmcpOptions) {
     if (!/^pk_[0-9a-f]{32}$/.test(options.key)) throw new Error("msgmcp: a publishable key (pk_...) is required");
@@ -90,7 +91,8 @@ export class Msgmcp {
     this.flushAt = options.flushAt ?? 20;
     this.debug = options.debug === true;
     this.previewOnly = options.previewOnly === true;
-    this.kv = keyValue(this.previewOnly ? null : options.storage === undefined ? defaultStorage() : options.storage);
+    this.kv = keyValue(this.previewOnly ? null : options.storage === undefined ? defaultStorage() : options.storage,
+      storageScope(this));
     const stored = this.kv.get(KEYS.anonymousId);
     this.anonymousId = stored && ANON.test(stored) ? stored : this.newAnonymousId();
     this.token = this.kv.get(KEYS.token);
@@ -98,8 +100,7 @@ export class Msgmcp {
     this.consent = consent === "granted" || consent === "denied" ? consent : "pending";
     this.queue = new Queue(this.kv, (dropped) => this.error("queue_overflow", dropped));
     if (this.consent === "granted") {
-      this.queue.load();
-      this.queue.setPersistent(true);
+      this.queue.load(this.anonymousId);
     }
     const library = { name: "msgmcp-browser", version: VERSION };
     this.context = { library, ...(options.appVersion ? { app: { version: options.appVersion.slice(0, 64) } } : {}) };
@@ -113,6 +114,7 @@ export class Msgmcp {
     if (typeof addEventListener === "function") {
       addEventListener("pagehide", this.onHide);
       addEventListener("visibilitychange", this.onHide);
+      addEventListener("storage", this.sync);
     }
   }
 
@@ -126,6 +128,7 @@ export class Msgmcp {
 
   // identify needs a token minted by the customer's backend for exactly this user id.
   identify(userId: string, { token, traits }: { token: string; traits?: Record<string, Json> }) {
+    this.sync();
     const info = inspectIdentityToken(token, this.now() / 1000);
     if (!info.sendable || info.sub !== userId) return this.error("identity_token_invalid");
     this.token = token;
@@ -136,6 +139,7 @@ export class Msgmcp {
 
   // identity is the signed-in user while its token is still sendable, else null.
   identity(): { userId: string; token: string } | null {
+    this.sync();
     const sub = this.tokenSub();
     return sub && this.token ? { userId: sub, token: this.token } : null;
   }
@@ -148,57 +152,89 @@ export class Msgmcp {
 
   // Marketing consent can only be withdrawn here; granting it needs the secret-key path.
   setConsent({ analytics, marketing }: { analytics: boolean; marketing?: false }) {
+    this.sync();
     this.consent = analytics ? "granted" : "denied";
     this.kv.set(KEYS.consent, this.consent);
     if (!analytics) {
-      this.generation++;
-      this.queue.clear();
-      this.queue.setPersistent(false);
+      this.rotate();
       this.emit("consent");
       return;
     }
-    this.queue.setPersistent(true);
+    this.queue.persist();
     this.enqueue({ type: "identify", consent: { analytics: "GRANTED", ...(marketing === false ? { marketing: "DENIED" } : {}) } });
     this.emit("consent");
     void this.flush();
   }
 
   reset() {
-    this.generation++;
-    this.queue.clear();
-    this.token = null;
-    this.kv.remove(KEYS.token);
-    this.anonymousId = this.newAnonymousId();
+    this.sync();
+    this.rotate();
+    if (this.consent === "granted") this.queue.persist();
     this.emit("reset");
   }
 
+  private rotate() {
+    this.generation++;
+    this.queue.clear(true);
+    this.token = null;
+    this.kv.remove(KEYS.token);
+    this.anonymousId = this.newAnonymousId();
+  }
+
+  // A storage event may not have arrived before a sibling tab tries to send.
+  // Rotating the id on withdrawal also invalidates rapid deny/grant cycles.
+  private sync = () => {
+    if (this.destroyed) return;
+    const id = this.kv.get(KEYS.anonymousId);
+    const raw = this.kv.get(KEYS.consent);
+    const consent = raw === "granted" || raw === "denied" ? raw : "pending";
+    const reset = id !== this.anonymousId;
+    this.token = this.kv.get(KEYS.token);
+    if (reset || this.consent !== consent) {
+      this.generation++;
+      if (reset || consent !== "granted") this.queue.clear(false);
+      if (reset) this.anonymousId = id && ANON.test(id) ? id : this.newAnonymousId();
+      this.consent = consent;
+      if (consent === "granted") this.queue.persist();
+      this.emit(reset ? "reset" : "consent");
+    }
+  };
+
   destroy() {
     this.generation++;
+    this.destroyed = true;
     this.emit("destroy");
     clearInterval(this.timer);
     this.listeners.clear();
     if (typeof removeEventListener === "function") {
       removeEventListener("pagehide", this.onHide);
       removeEventListener("visibilitychange", this.onHide);
+      removeEventListener("storage", this.sync);
     }
   }
 
   async flush(): Promise<void> {
-    if (this.previewOnly || this.consent !== "granted" || this.inFlight || this.now() < this.retryAt) return;
+    if (this.destroyed || this.previewOnly || this.inFlight) return;
+    this.sync();
+    if (this.consent !== "granted" || this.now() < this.retryAt) return;
     // A reset or consent withdrawal invalidates the snapshot, including a
     // late response that might otherwise remove a new identity token.
     const generation = this.generation;
+    const token = this.token;
     this.inFlight = true;
     try {
       for (const batch of this.prepare()) {
-        if (generation !== this.generation) break;
-        const result = await post(this.fetcher, this.url, batch.body);
+        if (generation !== this.generation || token !== this.token) break;
+        const result = await post(this.fetcher, this.url, batch.body, batch.items.length);
+        if (this.destroyed) break;
+        this.sync();
         if (generation !== this.generation) break;
         if (result.status >= 200 && result.status < 300) {
           this.attempt = 0;
           this.queue.remove(batch.items);
           this.rejected(result.rejected);
-        } else if (result.status === 401 && result.code === "identity_token_invalid" && this.token) {
+        } else if (result.status === 401 && result.code === "identity_token_invalid" && token) {
+          if (token !== this.token) break;
           this.token = null;
           this.kv.remove(KEYS.token);
           this.queue.replace(batch.items, batch.items.map(strip));
@@ -208,7 +244,7 @@ export class Msgmcp {
           // and a spent monthly quota (crm_quota_exceeded) keeps backing off until it renews.
           const delay = backoffDelay(this.attempt++, this.random(), result.retryAfterMs);
           this.retryAt = this.now() + delay;
-          setTimeout(() => void this.flush(), delay);
+          if (delay < 2 ** 31) setTimeout(() => void this.flush(), delay);
           break;
         } else {
           this.queue.remove(batch.items);
@@ -223,11 +259,12 @@ export class Msgmcp {
   // pagehide always fires on unload; visibilitychange only matters when the page is hidden,
   // which on mobile is often the last moment script runs at all.
   private onHide = (event: Event) => {
+    this.sync();
     if (event.type === "pagehide" || document.visibilityState === "hidden") this.emit("hide");
-    if (this.previewOnly || this.consent !== "granted" || (event.type === "visibilitychange" && document.visibilityState !== "hidden")) return;
+    if (this.previewOnly || this.now() < this.retryAt || this.consent !== "granted" || (event.type === "visibilitychange" && document.visibilityState !== "hidden")) return;
     for (const batch of this.prepare()) {
       if (!beacon(this.url, batch.body)) break;
-      this.queue.remove(batch.items);
+      // sendBeacon confirms enqueueing only. Keep the id until an HTTP receipt.
     }
   };
 
@@ -266,6 +303,7 @@ export class Msgmcp {
   }
 
   private enqueue(partial: Item) {
+    this.sync();
     if (this.previewOnly || this.consent === "denied") return;
     const sub = this.tokenSub();
     const item: Item = {
@@ -290,6 +328,7 @@ export class Msgmcp {
 
   // prepare drops what the server could only refuse and cuts the rest into bodies.
   private prepare(): Outgoing[] {
+    this.queue.reconcile();
     const now = this.now();
     const stale = this.queue.items.filter((item) => isStale(now, Date.parse(item.timestamp)));
     if (stale.length) this.queue.remove(stale);

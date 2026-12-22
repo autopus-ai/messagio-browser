@@ -1,11 +1,11 @@
 import type { KeyValue } from "../storage";
 import type { ConsentKind, ConsentValue } from "./consent";
-import type { Receipt, Registration } from "./wire";
+import type { Registration } from "./wire";
 
 // The push state lives beside the CRM keys. It is written once the person has granted the
 // browser notification permission, which makes it part of the service they asked for (the
 // device record and its consent proof), not analytics, so it is not held by the CRM consent gate.
-export const PUSH_KEYS = { state: "msgmcp:push", receipts: "msgmcp:prq" };
+export const PUSH_KEYS = { state: "msgmcp:push" };
 
 export interface Acknowledged extends Registration {
   device_id: string;
@@ -34,7 +34,7 @@ export function readJson<T>(kv: KeyValue, key: string, fallback: T): T {
 export class PushStore {
   state: PushState;
 
-  constructor(private readonly kv: KeyValue) {
+  constructor(readonly kv: KeyValue) {
     this.state = readJson<PushState>(kv, PUSH_KEYS.state, {});
   }
 
@@ -43,13 +43,4 @@ export class PushStore {
     this.kv.set(PUSH_KEYS.state, JSON.stringify(this.state));
   }
 
-  loadReceipts(): Receipt[] {
-    const stored = readJson<unknown>(this.kv, PUSH_KEYS.receipts, []);
-    return Array.isArray(stored) ? stored : [];
-  }
-
-  saveReceipts(receipts: Receipt[]) {
-    if (receipts.length) this.kv.set(PUSH_KEYS.receipts, JSON.stringify(receipts));
-    else this.kv.remove(PUSH_KEYS.receipts);
-  }
 }

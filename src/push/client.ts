@@ -1,6 +1,6 @@
 import { backoffDelay, isRetryable } from "../batching";
 import type { ErrorHandler, Msgmcp } from "../client";
-import { defaultStorage, keyValue } from "../storage";
+import { defaultStorage, keyValue, storageScope } from "../storage";
 import { post } from "../transport";
 import { consentItem, DEFAULT_NIGHT_WORDING, effectiveWording, kstDate, noticeText, wordingHash } from "./consent";
 import { showConsentSettings, type ConsentChange, type ConsentResult } from "./consent-ui";
@@ -76,7 +76,8 @@ export class MsgmcpPush {
     this.random = options.random ?? Math.random;
     this.uuid = options.uuid ?? (() => crypto.randomUUID());
     this.error = options.onError ?? (() => {});
-    this.store = new PushStore(keyValue(options.storage === undefined ? defaultStorage() : options.storage));
+    this.store = new PushStore(keyValue(options.storage === undefined ? defaultStorage() : options.storage,
+      storageScope(sdk) + options.appId + ":"));
     const ad = effectiveWording(options.wording);
     const night = effectiveWording(options.nightWording, DEFAULT_NIGHT_WORDING);
     if (ad.warning || night.warning) console.warn("msgmcp: a consent wording must contain 광고; the default wording is shown instead");
@@ -200,7 +201,7 @@ export class MsgmcpPush {
       }));
     }
     const body = { batch: items, sent_at: new Date(this.now()).toISOString(), ...(identity ? { identity_token: identity.token } : {}) };
-    const answer = await post(this.fetcher, this.url("batch"), JSON.stringify(body));
+    const answer = await post(this.fetcher, this.url("batch"), JSON.stringify(body), items.length);
     if (answer.status < 200 || answer.status >= 300 || answer.rejected.length) {
       return { ok: false, code: answer.rejected[0] ?? answer.code ?? String(answer.status), notices: [] };
     }
@@ -242,12 +243,14 @@ export class MsgmcpPush {
     reg ??= await this.registration(false).catch(() => null);
     const worker = reg?.active ?? reg?.waiting ?? reg?.installing;
     worker?.postMessage({ msgmcp: "config", key: this.sdk.key, api: this.sdk.endpoint });
-    worker?.postMessage({ msgmcp: "drain" });
+    worker?.postMessage({ msgmcp: "drain", key: this.sdk.key, api: this.sdk.endpoint });
   }
 
   private onMessage = (event: MessageEvent) => {
     const data = event.data;
-    if (data?.msgmcp === "receipts" && Array.isArray(data.receipts)) this.receipts.add(data.receipts);
+    if (data?.msgmcp === "receipts" && data.key === this.sdk.key && data.api === this.sdk.endpoint && Array.isArray(data.receipts)) {
+      this.receipts.add(data.receipts);
+    }
     if (data?.msgmcp === "deep_link" && typeof data.url === "string") this.deepLink(data.url);
   };
 

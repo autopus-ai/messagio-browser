@@ -27,7 +27,9 @@
 
 ## 3. 동의(개인정보 보호법)
 
-- 분석 동의와 마케팅 동의는 별개입니다. SDK 기본값은 `pending`이며 이때는 기기에 아무것도 저장하지 않습니다.
+- 분석 동의와 마케팅 동의는 별개입니다. 기본값 `pending`에서는 분석 이벤트가 메모리에만 남습니다.
+  브라우저 SDK 0.2.1은 서버 주소와 공개 키별로 동의와 식별자를 구분합니다. 이전 공용 저장값은
+  가져오지 않으므로 사이트의 동의 기록을 확인하고 `setConsent`를 호출하세요.
 - 분석 동의 거부(`DENIED`)인 프로필의 이벤트는 저장하지 않고 `rejected[].code`에
   `dropped_consent`로 알려 줍니다. 이것은 오류가 아니라 항목별 결과입니다. 배치와 단건 호출 모두
   `200`으로 응답하며, SDK는 다시 보내지 않고 오류로 보고하지도 않습니다(디버그 모드에서 한 번만 기록).
@@ -35,6 +37,13 @@
 - 고객사가 개인정보처리자, msgmcp가 수탁자입니다.
 
 ## 4. 이벤트 규칙
+
+- 구매·결제·취소·환불 확정은 검증된 서버에서 서버 SDK로 전송하세요. 브라우저에서는
+  상품 조회, 결제 버튼 클릭 등 행동을 보냅니다. 같은 거래를 공개 키와 비밀 키로 중복 전송하지 마세요.
+- 서버 전용 이름은 `order.paid`, `order.shipped`, `order.delivered`, `order.cancelled`, `order.refunded`,
+  `order.completed`, `order.accepted`, `payment.succeeded`, `payment.refunded`, `payment.failed`,
+  `purchase.completed`, `refund.completed`입니다. 자동 수집 규칙에 넣을 수 없으며 공개 키로 직접
+  보내면 해당 항목은 `event_name_blocked`로 거부됩니다.
 
 - 이벤트 이름: `^[a-z][a-z0-9_.:]{0,63}$`, 숫자 6자리 이상 연속 금지(전화번호·ID 유입 방지).
 - 이벤트 이름 등록: 새 이름은 비밀 키로 보낸 첫 이벤트가 등록합니다(워크스페이스당 500개까지).
@@ -66,18 +75,16 @@
 
 초과하면 `413`입니다.
 
-- 속도 제한: 키별 토큰 버킷(공개 키 초당 50건·버스트 200, 비밀 키 초당 500건)과 클라이언트 주소별
+- 속도 제한: 키별 토큰 버킷과 클라이언트 주소별
   제한이 있습니다. 넘으면 `429 rate_limited`와 `Retry-After`(초)를 돌려줍니다.
-- 한도: 워크스페이스마다 월 이벤트(기본 100,000건), 월 새 프로필(기본 100,000명), 전체 프로필(기본
-  100,000명), 예상 저장 용량(기본 약 1 GiB, 보관 중인 이벤트 × 600 B + 프로필 × 1 KiB) 한도가 있습니다.
-  월 이벤트·새 프로필·저장 용량 중 하나라도 한도에 도달하면 요청 전체가 `429 crm_quota_exceeded`이고
-  아무것도 저장하지 않습니다. 전체 프로필 한도를 넘길 항목만 `profile_cap_reached`로 거부됩니다.
-  한도는 수집을 멈출 뿐 추가 요금을 받지 않습니다. 사용량과 한도는 콘솔의 수집 키·설정 › 사용량·한도에서
-  볼 수 있습니다.
+- 워크스페이스의 월 이벤트·새 프로필·저장 용량 제한에 걸리면 `429 crm_quota_exceeded`를
+  받을 수 있습니다. 전체 프로필 한도를 넘길 항목은 `profile_cap_reached`로 거부됩니다.
+  요금제 포함량과 추가 요금 동의 및 한도는 콘솔과 [요금표](https://messag.io/pricing)에서 확인하세요.
 - 요청 주소를 확인할 수 없으면 `400 validation_failed`입니다.
 
-SDK는 5xx와 네트워크 오류, 기다리면 풀리는 429(`rate_limited`, `crm_quota_exceeded`)만 1초에서 60초까지
-지터를 두고 재시도하며, `Retry-After`가 있으면 그 시간 이상 기다립니다(최대 60초). `429 profile_cap_reached`와
+브라우저 SDK는 5xx와 네트워크 오류, 응답 형식을 확인할 수 없는 성공 응답, 기다리면 풀리는
+429(`rate_limited`, `crm_quota_exceeded`)를 지터를 두고 재시도합니다. 기본 대기는 최대 60초이며
+`Retry-After`가 더 길면 서버가 지정한 초만큼 기다립니다. `429 profile_cap_reached`와
 나머지 4xx는 재시도하지 않고 배치를 버립니다.
 
 ## 6. SDK별 시작하기
@@ -102,11 +109,13 @@ Source text for the console developer guide; publish only once head 108 serves t
 2. **Identity tokens.** HS256 JWT, header `{alg, kid}` (optional `typ: "JWT"`), claims `{wid, sub, iat,
    exp}`, at most 7 days. Any failure is `401 identity_token_invalid`. SDKs stop attaching `user_id`
    30 s before expiry; events always carry the anonymous id.
-3. **Consent.** Analytics and marketing consent are separate; SDKs start `pending` and store nothing.
+3. **Consent.** Analytics and marketing consent are separate. Pending events stay in memory.
+   On upgrading to 0.2.1, restore verified consent and identity for the selected endpoint and key.
    Marketing consent can be granted only through secret-key identify. An event of a profile that denied
    analytics is answered `200` with the item rejected `dropped_consent`: an outcome, not an error, and
    never retried.
-4. **Event names.** Only a secret key registers a new event name (the first event that uses it, up to
+4. **Event names.** Report confirmed purchases and refunds through the server SDK only.
+   Only a secret key registers a new event name (the first event that uses it, up to
    500 per workspace). A publishable key sending an unregistered name gets the item rejected
    `event_name_unregistered`, so register each app or web event name first: in the console (Data
    schema, Event schema, "새 이벤트 등록"), or by sending it once from your server. A registered name
@@ -115,11 +124,10 @@ Source text for the console developer guide; publish only once head 108 serves t
 5. **Rules and limits.** See sections 4 and 5 above; the machine-readable source is `x-limits` in the
    schema. Client event ids must be lowercase UUIDv4 (`invalid_event_id` otherwise); a raw timestamp
    older than 34 days is `too_old`. `429 rate_limited` carries `Retry-After`; `429 crm_quota_exceeded`
-   means the month's event or new-profile limit (default 100,000 each) or the storage estimate
-   (default about 1 GiB) is reached. An item that would pass the total profile cap (default
-   100,000) is rejected `profile_cap_reached` while the rest of the batch is stored. Limits block
-   collection and are never charged; the console's 사용량·한도 panel shows them.
-   SDKs retry only 5xx, network failures and a time-bound 429 (never `429 profile_cap_reached`), and drop `event_name_unregistered`,
+   means an event, new-profile or storage limit was reached. Check the console for usage and
+   additional spending consent. An item exceeding the profile cap is rejected `profile_cap_reached`.
+   The browser SDK retries 5xx, malformed success receipts, network failures and a time-bound
+   429 (never `429 profile_cap_reached`), and drops `event_name_unregistered`,
    `invalid_event_id`, `dropped_consent` and `too_old` items without retrying.
 6. **SDKs.** Browser, iOS and Android quick starts live in each package README, and all SDKs pass the
    shared vectors in `contracts/v1/crm-vectors/`.

@@ -24,6 +24,8 @@ function requireRule(ok: boolean): asserts ok {
 }
 const safe = (key: unknown): key is string =>
   typeof key === "string" && /^[a-z][a-z0-9_.:-]{0,63}$/.test(key) && !/\d{6}/.test(key) && !piiHint(key);
+// Keep click and route rules aligned with the public ingest boundary.
+const serverOnly = /^(?:order\.(paid|shipped|delivered|cancelled|refunded|completed|accepted)|payment\.(succeeded|refunded|failed)|(?:purchase|refund)\.completed)$/;
 
 function rules(list: AnalyticsOptions["routes"] | AnalyticsOptions["clicks"], path: boolean) {
   const result = new Map<string, { key: string; name: string; byId: boolean }>();
@@ -34,7 +36,7 @@ function rules(list: AnalyticsOptions["routes"] | AnalyticsOptions["clicks"], pa
     const name = item?.name;
     requireRule(typeof key === "string" && !result.has(key));
     requireRule(
-      isValidEventName(name) && !piiHint(name) && !/^order\.(paid|shipped|delivered|cancelled|refunded)$/.test(name),
+      isValidEventName(name) && !piiHint(name) && !serverOnly.test(name),
     );
     requireRule(
       path

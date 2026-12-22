@@ -12,7 +12,17 @@ export interface SendResult {
 
 const TYPE = "text/plain;charset=UTF-8";
 
-export async function post(fetcher: typeof fetch, url: string, body: string): Promise<SendResult> {
+// CIG04 and PCL03 share the receipt contract. A 2xx alone could be an HTML fallback.
+export function acknowledged(answer: any, count: number) {
+  const { accepted, duplicate, rejected } = answer ?? {};
+  const indexes = new Set();
+  return Number.isInteger(accepted) && accepted >= 0 && Number.isInteger(duplicate) && duplicate >= 0 &&
+    Array.isArray(rejected) && accepted + duplicate + rejected.length === count &&
+    rejected.every((item) => Number.isInteger(item?.index) && item.index >= 0 && item.index < count &&
+      typeof item.code === "string" && item.code.trim() && !indexes.has(item.index) && indexes.add(item.index));
+}
+
+export async function post(fetcher: typeof fetch, url: string, body: string, count?: number): Promise<SendResult> {
   let response: Response;
   try {
     response = await fetcher(url, { method: "POST", body, headers: { "Content-Type": TYPE }, credentials: "omit", keepalive: false });
@@ -20,6 +30,7 @@ export async function post(fetcher: typeof fetch, url: string, body: string): Pr
     return { status: 0, retryAfterMs: 0, code: null, rejected: [], answer: null };
   }
   const retryAfter = Number(response.headers.get("Retry-After"));
+  const retryAfterMs = Number.isSafeInteger(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 0;
   // Error answers are read too: a 429's code decides whether waiting can ever help.
   let answer: any = null;
   try {
@@ -27,8 +38,11 @@ export async function post(fetcher: typeof fetch, url: string, body: string): Pr
   } catch {
     answer = null;
   }
+  if (count !== undefined && response.ok && !acknowledged(answer, count)) {
+    return { status: 0, retryAfterMs, code: "invalid_receipt", rejected: [], answer: null };
+  }
   const rejected = Array.isArray(answer?.rejected) ? answer.rejected.map((entry: any) => String(entry?.code)) : [];
-  return { status: response.status, retryAfterMs: retryAfter > 0 ? retryAfter * 1000 : 0, code: answer?.error?.code ?? null, rejected, answer };
+  return { status: response.status, retryAfterMs, code: answer?.error?.code ?? null, rejected, answer };
 }
 
 export function beacon(url: string, body: string): boolean {
